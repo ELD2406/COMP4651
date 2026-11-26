@@ -33,4 +33,5 @@ See [Docker setup](docs/docker.md) for replay, storage, and S3 instructions, or 
     - type ranking
     - prod ranking
     - type in group share
-    - prod in type share 
+    - prod in type share
+## Run all the tests on t3.large
