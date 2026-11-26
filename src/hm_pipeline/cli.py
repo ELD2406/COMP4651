@@ -7,13 +7,17 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
+from hm_pipeline.checkpoints.manifest import CheckpointStore
 from hm_pipeline.common.exceptions import ConfigurationError, PipelineError
 from hm_pipeline.common.logging import configure_logging
 from hm_pipeline.config.settings import Settings
-from hm_pipeline.checkpoints.manifest import CheckpointStore
 from hm_pipeline.ingestion.discovery import discover_source
 from hm_pipeline.ingestion.references import validate_reference_file
-from hm_pipeline.ingestion.transactions import replay_transactions, validate_transactions
+from hm_pipeline.ingestion.transactions import (
+    replay_transactions,
+    validate_transactions,
+)
+from hm_pipeline.kafka.consumer import consume_kafka_to_raw, kafka_package_coordinate
 from hm_pipeline.kafka.producer import KafkaPublisher
 from hm_pipeline.storage.s3 import RawStorage, count_csv_rows
 
@@ -49,6 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--speed", type=float, help="Events per second; 0 (default) runs without artificial delay")
     replay.add_argument("--batch-size", type=int, help="Maximum source rows per acknowledgement/checkpoint batch")
     replay.add_argument("--limit", type=int, help="Publish at most this many matching events; useful for bounded smoke tests")
+    consume = commands.add_parser("consume-kafka-raw", help="Consume Kafka transaction events into Zone-1 Raw Parquet via Spark Streaming")
+    consume.add_argument("--starting-offsets", default="earliest", choices=("earliest", "latest"), help="Kafka starting offsets when no checkpoint exists")
+    consume.add_argument("--output-dir", type=Path, help="Output directory for Zone-1 Raw Parquet (defaults to s3/raw/transactions)")
+    consume.add_argument("--checkpoint-dir", type=Path, help="Spark Streaming checkpoint directory")
+    consume.add_argument("--master", default="local[*]", help="Spark master URL (default: local[*])")
     config = commands.add_parser("inspect-config", help="Print effective non-secret pipeline configuration")
     config.set_defaults(show_config=True)
     return parser
@@ -111,6 +120,49 @@ def run(args: argparse.Namespace) -> int:
         )
         print(f"Published {published} events to {settings.kafka_topic}")
         return 0
+
+    if args.command == "consume-kafka-raw":
+        import os
+        import sys
+
+        try:
+            import pyspark
+            from pyspark.sql import SparkSession
+        except ImportError as exc:
+            raise ConfigurationError("Spark streaming consumer requires 'pyspark' installed") from exc
+
+        os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
+        os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
+        os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
+
+        base_dir = args.config.resolve().parent if args.config else Path.cwd().resolve()
+        output_dir = (args.output_dir or (base_dir / "s3" / "raw" / "transactions")).resolve()
+        checkpoint_dir = (args.checkpoint_dir or (settings.checkpoint_dir / "spark-kafka-raw")).resolve()
+        pkg = kafka_package_coordinate(pyspark.__version__)
+        builder = (
+            SparkSession.builder.master(args.master)
+            .appName("hm-kafka-raw-consumer")
+            .config("spark.jars.packages", pkg)
+            .config("spark.sql.adaptive.enabled", "true")
+        )
+        if args.master.startswith("local"):
+            builder = builder.config("spark.driver.host", "127.0.0.1").config(
+                "spark.driver.bindAddress", "127.0.0.1"
+            )
+        spark = builder.getOrCreate()
+        try:
+            summary = consume_kafka_to_raw(
+                spark=spark,
+                bootstrap_servers=settings.kafka_bootstrap_servers,
+                topic=settings.kafka_topic,
+                output_dir=output_dir,
+                checkpoint_dir=checkpoint_dir,
+                starting_offsets=args.starting_offsets,
+            )
+            print(json.dumps(summary, indent=2))
+            return 0
+        finally:
+            spark.stop()
     raise AssertionError(f"Unhandled command: {args.command}")
 
 
