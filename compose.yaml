@@ -123,6 +123,67 @@ services:
       kafka:
         condition: service_healthy
 
+  airflow:
+    image: hm-airflow:local
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    command: standalone
+    restart: unless-stopped
+    ports:
+      - target: 8080
+        published: "${AIRFLOW_HOST_PORT:-8080}"
+        host_ip: 127.0.0.1
+        protocol: tcp
+    environment:
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+      _AIRFLOW_WWW_USER_USERNAME: "${AIRFLOW_USERNAME:-airflow}"
+      _AIRFLOW_WWW_USER_PASSWORD: "${AIRFLOW_PASSWORD:-airflow}"
+      HM_DATASET_ROOT: /data
+      HM_TRANSACTIONS_FILE: /data/transactions_train.csv
+      HM_CUSTOMERS_FILE: /data/customers.csv
+      HM_ARTICLES_FILE: /data/articles.csv
+      HM_CHECKPOINT_DIR: /checkpoints
+      HM_LOCAL_STORAGE_ROOT: /raw-data
+      HM_S3_MANIFEST_PATH: /checkpoints/s3-manifest.json
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: "${KAFKA_TOPIC:-fashion.purchase-lines.v1}"
+      KAFKA_TOPIC_PARTITIONS: "${KAFKA_TOPIC_PARTITIONS:-3}"
+      KAFKA_ACKS: all
+      KAFKA_COMPRESSION_TYPE: "${KAFKA_COMPRESSION_TYPE:-snappy}"
+      KAFKA_LINGER_MS: "${KAFKA_LINGER_MS:-20}"
+      KAFKA_BATCH_SIZE_BYTES: "${KAFKA_BATCH_SIZE_BYTES:-131072}"
+      KAFKA_REQUEST_TIMEOUT_MS: "${KAFKA_REQUEST_TIMEOUT_MS:-30000}"
+      HM_STORAGE_BACKEND: "${HM_STORAGE_BACKEND:-local}"
+      AWS_S3_BUCKET: "${AWS_S3_BUCKET:-}"
+      AWS_S3_PREFIX: "${AWS_S3_PREFIX:-raw}"
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - airflow-data:/opt/airflow
+      - type: bind
+        source: "${HM_DATASET_HOST_PATH:-./h-and-m-personalized-fashion-recommendations}"
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+      - checkpoints:/checkpoints
+      - raw-data:/raw-data
+      - lake-data:/lake-data
+      - type: bind
+        source: "${DOCKER_CONFIG_FILE:-./config.docker.example.toml}"
+        target: /app/config.docker.toml
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - stage1
+    depends_on:
+      kafka:
+        condition: service_healthy
+
 networks:
   stage1:
     driver: bridge
@@ -131,4 +192,6 @@ volumes:
   kafka-data:
   checkpoints:
   raw-data:
+  lake-data:
   postgres-data:
+  airflow-data:
